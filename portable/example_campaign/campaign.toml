@@ -1,0 +1,23 @@
+id = "example-campaign"
+brief = "brief.md"
+tasks_glob = "tasks/**/*.md"
+
+[config]
+max_revisions = 2
+max_followups = 10
+max_followup_depth = 1
+[config.concurrency]
+worker = 4
+supervisor = 2
+
+[[stages]]
+n = 1
+name = "Survey"
+[stages.gate]
+min_accepted = 1
+
+[[stages]]
+n = 2
+name = "Report"
+[stages.gate]
+min_filed = 1

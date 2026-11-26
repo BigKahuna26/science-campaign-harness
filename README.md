@@ -36,6 +36,13 @@ Then a **scripted gate** over schema fields — not a model judgement — decide
 whether the next stage opens. On failure the loop persists state and is
 resumable; accepted work is never repeated.
 
+## Portable engine: any agent framework, no `host.delegate`
+
+[`portable/`](portable/README.md) carries the same campaign design as a file-based task queue plus a CLI, so agents
+from any framework (Google Antigravity, Claude Code, Gemini CLI, Codex) can take worker, supervisor, triage, curator,
+editor and judge roles in one campaign. It adds a statistical-validator and a literature-novelty-checker role,
+per-role concurrency caps, leases, and independent discovery branches. Stdlib only; its own selftest: 40/40.
+
 ## Requirements
 
 - **Delegation enabled** on the account. Check `host.capabilities()["delegate"]`
