@@ -36,7 +36,9 @@ def wres(tid, files_dir, outcome="SUPPORTED", name="REPRODUCTION", followups=(),
 
 
 def sv(tid, decision="ACCEPT", changes=(), followups=()):
-    return {"task_id": tid, "decision": decision, "checked": ["numbers trace"], "unsupported_claims": [],
+    return {"task_id": tid, "decision": decision, "checked": ["numbers trace"],
+            "commands_rerun": [{"command": "python a.py", "matched": True, "detail": "same output"}],
+            "unsupported_claims": [],
             "required_changes": list(changes), "notes": [], "followups": list(followups), "confidence": "high"}
 
 
@@ -216,8 +218,18 @@ def main():
         # tournament (two filed reports across branches)
         d2 = d.fork("d3", 3)
         first = d2.claim_next("worker", "w1"); second = d2.claim_next("worker", "w4")
-        check("fork queue order: oldest stage-3 task first", first.get("task_id") == "d1" and second.get("task_id") == "r1",
-              (first, second))
+        check("fork queue order: oldest stage-3 task first, its report withheld",
+              first.get("task_id") == "d1" and "task_id" not in second, (first, second))
+        f = str(d2.tdir("d1") / "files"); open(os.path.join(f, "v.py"), "w").write("print(3)\n")
+        d2.submit("d1", "worker", "w1", wres("d1", f, name="DISCOVERY"))
+        d2.claim_next("supervisor", "s1"); d2.submit("d1", "supervisor", "s1", sv("d1"))
+        d2.claim_next("validator", "v1")
+        res = d2.submit("d1", "validator", "v1", {"task_id": "d1", "decision": "REFUTED", "checks": [
+            {"check": "donor_or_sample_driven", "result": "failed", "evidence_command": "python v.py",
+             "detail": "one donor drives it"}], "commands_run": ["python v.py"], "scripts": ["v.py"], "summary": "s"})
+        third = d2.claim_next("worker", "w4")
+        check("a refuted source still releases its report", res.get("state") == "refuted" and
+              third.get("task_id") == "r1", (res, third))
         f = str(d2.tdir("r1") / "files")
         d2.submit("r1", "worker", "w4", wres("r1", f, name="NONE", outcome=None, findings=False))
         d2.claim_next("supervisor", "s1"); d2.submit("r1", "supervisor", "s1", sv("r1"))
@@ -234,6 +246,59 @@ def main():
                                                 "rationale": "r"})
         rk = c.rank()
         check("soundness floor decides the ranking", rk["ranking"][0]["id"] == "d2/r1", rk)
+
+        # report tasks wait until every source task is terminal (found preparing the dry run: s1-90 would have been claimable at once)
+        rp = Campaign(root, "rep", "main")
+        rp.init([{"id": "a", "stage": 1, "text": "a"},
+                 {"id": "rep", "stage": 1, "kind": "report", "text": "r", "flags": {"source_task_ids": ["a"]}}],
+                [{"n": 1, "gate": {}}])
+        first, second = rp.claim_next("worker", "w1"), rp.claim_next("worker", "w2")
+        check("report task withheld until its sources are terminal",
+              first.get("task_id") == "a" and "task_id" not in second, (first, second))
+        rp.submit("a", "worker", "w1", wres("a", str(rp.tdir("a") / "files")))
+        rp.claim_next("supervisor", "s1")
+        lazy = dict(sv("a"), commands_rerun=[{"command": "python a.py", "matched": False, "detail": "did not run"}])
+        check("ACCEPT without a matched re-run is refused", not rp.submit("a", "supervisor", "s1", lazy)["ok"])
+        rp.submit("a", "supervisor", "s1", sv("a"))
+        rp.claim_next("curator", "cur")
+        rp.submit("a", "curator", "cur", {"task_id": "a", "entries": [
+            {"claim": "A", "evidence": "e", "status": "established", "limitations": "l"}]})
+        third = rp.claim_next("worker", "w2")
+        check("report task released once its sources are accepted", third.get("task_id") == "rep",
+              (third, rp.status("a")["state"]))
+        check("init rejects unknown source_task_ids", _raises(lambda: Campaign(root, "rep2", "main").init(
+            [{"id": "r", "stage": 1, "kind": "report", "text": "r", "flags": {"source_task_ids": ["zz"]}}],
+            [{"n": 1, "gate": {}}])))
+
+        # triage may defer a follow-up into a later stage, where it does not hold the parent's gate
+        df = Campaign(root, "defer", "main")
+        df.init([{"id": "a", "stage": 1, "text": "a"}, {"id": "b", "stage": 2, "text": "b"}],
+                [{"n": 1, "gate": {"min_accepted": 1}}, {"n": 2, "gate": {}}])
+        df.claim_next("worker", "w1")
+        df.submit("a", "worker", "w1", wres("a", str(df.tdir("a") / "files"),
+                                             followups=[{"task": "check robustness", "why": "w"}]))
+        df.claim_next("supervisor", "s1"); df.submit("a", "supervisor", "s1", sv("a"))
+        df.claim_next("curator", "cur")
+        df.submit("a", "curator", "cur", {"task_id": "a", "entries": []})
+        it = df.claim_next("triage", "tri")
+        bad = df.submit_triage(it["item_id"], "tri", {"proposal_id": it["item_id"], "decision": "RELEASE",
+                                                       "reason": "r", "refined_task": None, "release_to_stage": 7})
+        good = df.submit_triage(it["item_id"], "tri", {"proposal_id": it["item_id"], "decision": "RELEASE",
+                                                        "reason": "r", "refined_task": None, "release_to_stage": 2})
+        check("deferred follow-up lands in the later stage; unknown stage refused",
+              not bad["ok"] and df.task(good["released_task_id"])["stage"] == 2, (bad, good))
+        check("a deferred follow-up does not hold the parent's gate", df.gate(1)["passed"])
+
+        # export: post-run record is written from state, one report per filed task per branch
+        from harness.export import export
+        xo = os.path.join(root, "_export")
+        xr = export(root, c.campaign_id, xo)
+        check("export writes a report per filed task across branches",
+              sorted(os.path.relpath(p, xo) for p in xr["filed_reports"]) ==
+              sorted(os.path.join("discovery", b, "r1.md") for b in ("d2", "d3")), xr)
+        with open(os.path.join(xo, "results", "campaign_statistics.csv")) as fh:
+            last = fh.read().strip().splitlines()[-1].split(",")
+        check("export statistics carry a TOTAL row", last[0] == "TOTAL", last)
 
         # race: 24 processes claiming 10 tasks -> no task claimed twice
         rc = Campaign(root, "race", "main")

@@ -5,7 +5,7 @@ reimplements the agent architecture of Yoon et al. 2026 on Claude Science's `hos
 host API: **the campaign state is a directory, and every agent acts on it through one CLI.** Antigravity agents,
 Claude Code, Gemini CLI, Codex or a human at a terminal can all take roles in the same campaign at the same time.
 
-Stdlib only (Python >= 3.11, or 3.9 + `tomli`). `python harness/selftest.py` -> 40/40.
+Stdlib only (Python >= 3.11, or 3.9 + `tomli`). `python harness/selftest.py` -> 49/49.
 
 ## Roles
 | role | claims tasks in state | submits | can it be the same agent as... |
@@ -36,6 +36,9 @@ MIXED outcome; novelty to `requires_novelty`.
 - **Atomic claims with leases.** `O_CREAT|O_EXCL` locks; no double claims under 24-way contention; expired leases
   return work to the queue; `heartbeat` extends a lease.
 - **Configurable concurrency.** Per-role caps in `campaign.toml`; `next` answers `wait` at the cap.
+- **Reports wait for their sources.** A task with `flags.source_task_ids` (e.g. a stage report) is
+  not handed to a worker until every source task is terminal (accepted, refuted, stalled, filed or held); `init`
+  rejects unknown source ids.
 - **Self-extension with brakes.** Follow-ups only from finished tasks; depth and count caps applied BEFORE triage;
   released follow-ups are scanned for files/accessions with no provenance in the parent's work (the parent result
   and review with their own follow-up text removed), and a warning is attached.
@@ -60,3 +63,12 @@ MIXED outcome; novelty to `requires_novelty`.
 `events.jsonl` (append-only audit log), `tasks/<id>/{task,status,result.rN,review.rN,validation,novelty,curation,
 edit,score}.json` and `files/`, `proposals/`, `games/`. Keep it outside every git worktree: `/swarm` gives each
 worker its own worktree, and all of them must see the same state.
+
+## After the run: `python harness/cli.py export [--out DIR]`
+Read-only on state. Writes `results/campaign_statistics.{md,csv}` (per branch and total: research tasks,
+agent-generated follow-ups, agent sessions = claims, distinct agents, rejected submissions, expired leases,
+revisions, filed reports, wall clock; tasks, follow-ups, sessions, wall clock and reports are comparable to Yoon et al.'s
+campaign statistics, while leases, rejections and revisions are harness-specific), `results/tasks.csv`, `results/gates.csv`,
+`methods/leaderboard.csv` (frozen-scorer composite and C1-C7 for every scored method task),
+`knowledge_base/knowledge.md`, and `discovery/<branch>/<task>.md` (one report per filed task, assembled from the
+worker result and every reviewer record). Every value is copied from a record; nothing is re-judged.

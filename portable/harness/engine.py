@@ -75,6 +75,12 @@ def write_json(path, obj):
     os.replace(tmp, path)
 
 
+def _clip(s, n):
+    """Shorten at a word boundary and mark the cut, so a truncated field never reads as complete."""
+    s = s or ""
+    return s if len(s) <= n else s[:n].rsplit(" ", 1)[0] + " [...]"
+
+
 def read_json(path, default=None):
     try:
         with open(path) as fh:
@@ -146,6 +152,11 @@ class Campaign:
     def init(self, tasks, stages, config=None, brief_text="", hashes=None):
         if (self.base / "config.json").exists():
             raise HarnessError("already initialised: %s" % self.base)
+        ids = {t["id"] for t in tasks}
+        for t in tasks:
+            bad = [x for x in (t.get("flags") or {}).get("source_task_ids", []) if x not in ids]
+            if bad:
+                raise HarnessError("task %s lists unknown source_task_ids %s" % (t["id"], bad))
         cfg = json.loads(json.dumps(DEFAULTS))
         for k, v in (config or {}).items():
             if isinstance(v, dict) and isinstance(cfg.get(k), dict):
@@ -228,10 +239,20 @@ class Campaign:
     def render_knowledge(self):
         cfg = self.config
         kb = self.knowledge()[-cfg["kb_max_entries"]:]
-        lines = ["- [%s] %s (evidence: %s; limits: %s; task %s%s)" % (
-            e.get("status"), e.get("claim"), (e.get("evidence") or "")[:200], (e.get("limitations") or "")[:120],
-            e.get("provenance_task_id"), "; " + e["checks"] if e.get("checks") else "") for e in reversed(kb)]
-        return "\n".join(lines)[:cfg["kb_max_chars"]]
+        # Newest first; whole entries only (a limitation cut mid-sentence is worse than none). Older entries that
+        # do not fit are counted, and `python harness/cli.py kb` prints the full knowledge base.
+        out, used, dropped = [], 0, 0
+        for e in reversed(kb):
+            line = "- [%s] %s (evidence: %s; limits: %s; task %s%s)" % (
+                e.get("status"), e.get("claim"), _clip(e.get("evidence"), 300), _clip(e.get("limitations"), 400),
+                e.get("provenance_task_id"), "; " + e["checks"] if e.get("checks") else "")
+            if used + len(line) + 1 > cfg["kb_max_chars"]:
+                dropped += 1
+                continue
+            out.append(line); used += len(line) + 1
+        if dropped:
+            out.append("- (%d older entries omitted; run `python harness/cli.py kb` for all)" % dropped)
+        return "\n".join(out)
 
     # ---------- leases ----------
     def _expire(self, tid, st):
@@ -272,6 +293,8 @@ class Campaign:
         for t in cands:
             if t["stage"] > ostage:
                 continue
+            if role == "worker" and not self.sources_settled(t):
+                continue  # a report task waits until every source task is terminal
             with Lock(self.tdir(t["id"]) / ".lock"):
                 st = self.status(t["id"])
                 self._expire(t["id"], st)
@@ -292,6 +315,10 @@ class Campaign:
                 self.event("claim", task=t["id"], role=role, agent=agent)
                 return {"task_id": t["id"], "role": role, "revision": st["revision"]}
         return {"none": "no %s work available in open stage %d" % (role, ostage)}
+
+    def sources_settled(self, t):
+        srcs = (t.get("flags") or {}).get("source_task_ids") or []
+        return all((self.status(x) or {}).get("state") in TERMINAL for x in srcs)
 
     def heartbeat(self, tid, agent):
         with Lock(self.tdir(tid) / ".lock"):
@@ -318,7 +345,16 @@ class Campaign:
                 i, "\n- ".join(note))
         pk = {"campaign": self.campaign_id, "branch": self.branch, "task_id": tid, "stage": t["stage"],
               "kind": t["kind"], "role": role, "revision": st["revision"], "task_text": txt,
-              "files_dir": str(self.tdir(tid) / "files"), "knowledge": self.render_knowledge()}
+              "files_dir": str(self.tdir(tid) / "files"), "knowledge": self.render_knowledge(),
+              # The brief travels with every packet: hit criteria, disqualifiers and controls are what the
+              # supervisor will judge against (dry-run finding: workers had to grep the repo for them).
+              "brief": (self.base / "brief.md").read_text() if (self.base / "brief.md").exists() else ""}
+        if t.get("parent_id"):  # follow-ups see where their parent's code and outputs are
+            par, pst = t["parent_id"], self.status(t["parent_id"]) or {}
+            pres = read_json(self.tdir(par) / ("result.r%d.json" % pst.get("revision", 0))) or {}
+            pk["parent"] = {"task_id": par, "files_dir": str(self.tdir(par) / "files"),
+                            "scripts": pres.get("scripts", []), "commands_run": pres.get("commands_run", []),
+                            "summary": pres.get("summary", "")}
         r = st["revision"]
         if role != "worker":
             pk["worker_result"] = read_json(self.tdir(tid) / ("result.r%d.json" % r))
@@ -350,6 +386,12 @@ class Campaign:
                 problems = rules.CHECKERS[role](payload, expected_task_id=tid)
             if not problems and role in ("worker", "validator"):
                 problems = self._check_files(tid, payload)
+            if not problems and role == "supervisor" and payload["decision"] == "ACCEPT":
+                wr = read_json(self.tdir(tid) / ("result.r%d.json" % st["revision"])) or {}
+                if wr.get("commands_run") and not wr.get("blocked") and not any(
+                        c.get("matched") for c in payload.get("commands_rerun", [])):
+                    problems = ["ACCEPT needs at least one worker command re-run by you with matched = true "
+                                "(commands_rerun); otherwise REVISE or keep reviewing"]
             if not problems and role == "worker" and hook is not None:
                 problems = hook(t, payload, str(self.tdir(tid) / "files"), self.tdir(tid)) or []
             if problems:
@@ -512,6 +554,15 @@ class Campaign:
         problems = validate(schemas.TRIAGE_SCHEMA, payload)
         if payload.get("proposal_id") != pid:
             problems.append("proposal_id mismatch")
+        to_stage = payload.get("release_to_stage")
+        if not problems and to_stage is not None:
+            pst = self.task((read_json(p) or {}).get("parent_id"))["stage"]
+            stages = [s["n"] for s in self.config["stages"]]
+            if payload["decision"] != "RELEASE":
+                problems.append("release_to_stage is only meaningful with RELEASE")
+            elif to_stage not in stages or to_stage < pst:
+                problems.append("release_to_stage %s must be a configured stage >= the parent's stage %s"
+                                % (to_stage, pst))
         if problems:
             return {"ok": False, "problems": problems}
         with Lock(str(p) + ".lock"):
@@ -549,7 +600,7 @@ class Campaign:
                 # A follow-up inherits its parent's kind (a method variant must be scored like
                 # its parent), except that a report's follow-up is ordinary analysis.
                 fkind = parent["kind"] if parent["kind"] != "report" else "analysis"
-                self._new_task({"id": new_id, "stage": parent["stage"], "kind": fkind,
+                self._new_task({"id": new_id, "stage": to_stage or parent["stage"], "kind": fkind,
                                 "title": "follow-up of %s" % rec["parent_id"], "text": text,
                                 "flags": {k: v for k, v in parent["flags"].items() if k.startswith("requires_")}},
                                source="followup", parent_id=rec["parent_id"], depth=rec["parent_depth"] + 1)

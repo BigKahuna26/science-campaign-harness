@@ -6,12 +6,14 @@ ONLY through these commands. Output is JSON on stdout.
   python harness/cli.py init      --campaign-dir campaign
   python harness/cli.py status
   python harness/cli.py next      --role worker --agent w01          # claim + print work packet
-  python harness/cli.py schema    --role worker                       # exact JSON to submit
+  python harness/cli.py schema    --role worker                       # exact JSON to submit (no state needed)
+  python harness/cli.py validate  --role worker --task T --file result.json   # offline pre-submit check
   python harness/cli.py submit    --role worker --agent w01 --task T --file result.json
   python harness/cli.py heartbeat --task T --agent w01                # extend a long lease
   python harness/cli.py gate      --stage 1                           # scripted stage gate
   python harness/cli.py fork      --name d2 --from-stage 3            # independent discovery branch
   python harness/cli.py tournament make --branches main,d2,d3 ; ... tournament rank
+  python harness/cli.py export    [--out DIR]   # results/ methods/ knowledge_base/ discovery/ from state
 Roles: worker supervisor validator novelty curator editor triage judge.
 Common flags: --campaign ID (default from $CAMPAIGN_ID or campaign.toml), --branch B (default main).
 """
@@ -103,8 +105,28 @@ def main():
     ap.add_argument("--name")
     ap.add_argument("--from-stage", type=int)
     ap.add_argument("--branches")
+    ap.add_argument("--out", help="export: output directory (default: repository root)")
     a = ap.parse_args()
     try:
+        if a.cmd in ("schema", "validate"):
+            names = None
+            try:
+                spec, _, _, _ = load_campaign_def(a.campaign_dir)
+                names = (spec.get("config") or {}).get("verdict_names")
+            except Exception:
+                pass
+            sch = schemas.worker_schema(names) if a.role == "worker" else schemas.ROLE_SCHEMAS[a.role]
+            if a.cmd == "schema":
+                out(sch)
+            from harness.jsonschema_lite import validate as _validate
+            from harness import rules as _rules
+            payload = json.load(open(a.file))
+            probs = _validate(sch, payload)
+            if not probs and a.role in _rules.CHECKERS:
+                probs = _rules.CHECKERS[a.role](payload, expected_task_id=a.task)
+            out({"ok": not probs, "problems": probs,
+                 "note": "offline check of schema + cross-field rules only; submit also re-hashes files and runs hooks"},
+                0 if not probs else 2)
         if not a.campaign:
             spec, _, _, _ = load_campaign_def(a.campaign_dir)
             a.campaign = spec["id"]
@@ -116,9 +138,6 @@ def main():
             cfg = c.init(tasks, spec["stages"], spec.get("config"), brief, hashes)
             out({"initialised": str(c.base), "tasks": len(tasks), "open_stage": c.open_stage(),
                  "concurrency": cfg["concurrency"], "hashes": hashes})
-        if a.cmd == "schema":
-            sch = c._worker_schema() if a.role == "worker" else schemas.ROLE_SCHEMAS[a.role]
-            out(sch)
         if a.cmd == "status":
             ts = c.all_tasks()
             by = {}
@@ -130,7 +149,9 @@ def main():
                                "released": sum(1 for p in props if p.get("decision") == "RELEASE"),
                                "rejected": sum(1 for p in props if p.get("decision") == "REJECT")},
                  "live_claims": {r: c.live_claims(r) for r in c.config["concurrency"]},
-                 "knowledge_entries": len(c.knowledge())})
+                 "knowledge_entries": len(c.knowledge()),
+                 "waiting_on_sources": [t["id"] for t in ts if t["_status"]["state"] == "queued"
+                                        and not c.sources_settled(t)]})
         if a.cmd == "next":
             r = c.claim_next(a.role, a.agent)
             if "task_id" in r:
@@ -168,6 +189,9 @@ def main():
         if a.cmd == "fork":
             ch = c.fork(a.name, a.from_stage)
             out({"forked": str(ch.base), "open_stage": ch.open_stage()})
+        if a.cmd == "export":
+            from harness.export import export as _export
+            out(_export(c.root, a.campaign, a.out or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
         if a.cmd == "kb":
             out(c.knowledge())
         if a.cmd == "tournament":

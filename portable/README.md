@@ -6,7 +6,7 @@ terminals: the campaign state is a directory, and every agent acts on it through
 
 ```bash
 export CAMPAIGN_STATE=/abs/path/outside/every/worktree
-python portable/harness/selftest.py                                   # 40/40
+python portable/harness/selftest.py                                   # 49/49
 python portable/harness/cli.py init   --campaign-dir portable/example_campaign
 python portable/harness/cli.py next   --campaign-dir portable/example_campaign --role worker --agent w01
 python portable/harness/cli.py schema --role worker

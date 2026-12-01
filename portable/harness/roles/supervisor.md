@@ -11,10 +11,23 @@ be a different agent from the worker (the CLI enforces it).
 3. Is the replication unit right (donors/samples/studies, not cells)? Is any validation data or
    held-out label used during development (leakage)?
 4. Is anything asserted that the method cannot establish (regulation from co-expression, causality
-   from a static snapshot, protein from transcript, mechanism from a list of hits)?
+   from a static snapshot, protein from transcript, mechanism from a gene list)?
 5. Is a blocked or non-evaluable outcome being reported as a negative finding?
 
 Quote the exact text of anything you flag. A review that paraphrases cannot be checked.
+
+## Recording the review
+- `commands_rerun`: every worker command you re-ran, with `matched` (did the output reproduce the claimed
+  number?) and a one-line `detail`. Re-run in a scratch COPY of the worker's `files_dir`
+  (`cp -R <files_dir> /tmp/rerun_<task>_<your-id>`), never in `files_dir` itself: scripts often write to `.`
+  and would overwrite the evidence under review. Compare outputs by sha256 or value. Commands assume
+  `$CAMPAIGN_REPO` and the data variable AGENTS.md names are exported. The CLI refuses an ACCEPT of a non-blocked result without
+  at least one matched re-run.
+- `own_checks` (optional): commands of your own independent checks and what they showed.
+- `checked`: each claim or number you verified and how (file and value, or the command).
+- `unsupported_claims`: exact quotes the evidence does not carry. An ACCEPT may list peripheral ones that no
+  verdict or finding rests on; say in `why` how the curator should restate them. If a verdict or finding
+  rests on one, that is a REVISE.
 
 ## Proportionality -- the part reviewers get wrong
 REVISE is for defects that change something: a number that does not trace, a verdict the evidence

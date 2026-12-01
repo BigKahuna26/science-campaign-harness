@@ -30,6 +30,14 @@ place your outputs go. Do the task, then submit one JSON result.
 - Long jobs: run `python harness/cli.py heartbeat --task <id> --agent <your-id>` at least every
   hour, or your lease expires and the task is handed to someone else.
 
+## Method tasks scored by a frozen scorer
+Freeze every choice on development data, then write predictions for every evaluation input in the format
+the campaign's benchmark README gives, and run its label-free format check if it has one. You never see
+your scores before submitting. Set `verdict.outcome` to what your development evidence predicts. If the
+campaign's submit hook scores the predictions and finds the outcome disagrees with its frozen adoption rule,
+it returns the scores and you correct ONLY the verdict and text: predictions are frozen at first scoring,
+and a better idea becomes a follow-up.
+
 ## Submitting
 `python harness/cli.py schema --role worker` prints the exact schema. Write your JSON to a file and
 run the `submit_with` command from your packet. If the CLI answers `ok: false`, fix every listed

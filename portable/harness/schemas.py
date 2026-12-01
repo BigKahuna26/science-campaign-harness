@@ -85,12 +85,22 @@ def worker_schema(verdict_names=None, outcomes=None):
 
 SUPERVISOR_SCHEMA = {
     "type": "object", "additionalProperties": False,
-    "required": ["task_id", "decision", "checked", "unsupported_claims", "required_changes",
+    "required": ["task_id", "decision", "checked", "commands_rerun", "unsupported_claims", "required_changes",
                  "notes", "followups", "confidence"],
     "properties": {
         "task_id": {"type": "string"},
         "decision": {"type": "string", "enum": ["ACCEPT", "REVISE"]},
+        # each claim or number you verified, and how (file + value, or the command)
         "checked": {"type": "array", "items": {"type": "string"}},
+        # worker commands you re-ran yourself; an ACCEPT of a result with commands needs >= 1 matched re-run
+        "commands_rerun": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False, "required": ["command", "matched", "detail"],
+            "properties": {"command": {"type": "string"}, "matched": {"type": "boolean"},
+                           "detail": {"type": "string"}}}},
+        # optional: the supervisor's own independent checks (not worker commands)
+        "own_checks": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False, "required": ["command", "result"],
+            "properties": {"command": {"type": "string"}, "result": {"type": "string"}}}},
         "notes": {"type": "array", "items": {"type": "string"}},
         "unsupported_claims": {"type": "array", "items": {
             "type": "object", "additionalProperties": False, "required": ["quote", "why"],
@@ -152,7 +162,9 @@ TRIAGE_SCHEMA = {
     "properties": {"proposal_id": {"type": "string"},
                    "decision": {"type": "string", "enum": ["RELEASE", "REJECT"]},
                    "reason": {"type": "string"},
-                   "refined_task": {"type": ["string", "null"]}},
+                   "refined_task": {"type": ["string", "null"]},
+                   # optional: release into a LATER stage's queue (deferred; does not hold the parent's gate)
+                   "release_to_stage": {"type": ["integer", "null"]}},
 }
 
 CURATOR_SCHEMA = {
